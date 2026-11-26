@@ -5,24 +5,43 @@
   // Optional: set to the Etsy shop URL once the shop is live. Empty hides the template promo.
   var ETSY_SHOP_URL = "https://www.etsy.com/shop/LotAndListShop";
 
-  // US standard-account seller fees, checked 2026-10-01 (Underpriced reseller fee tracker).
-  // Same model as the Lot & List spreadsheets.
-  var FEES_CHECKED = "Oct 1, 2026";
+  // US standard-account seller fees, checked 2026-11-26 against current published rates.
+  // Same model as the Lot & List spreadsheets, plus Whatnot.
+  // fee = pct x (price + shipping if onShip) + procPct x (price + shipping) + fixed
+  var FEES_CHECKED = "Nov 26, 2026";
   var PLATFORMS = [
     { id: "ebay", name: "eBay", pct: 0.136, onShip: true, fixed: 0.40, smallUnder: 10, smallFixed: 0.30, note: "13.6% of order total (most categories) + $0.40 per order ($0.30 if $10 or less)" },
     { id: "poshmark", name: "Poshmark", pct: 0.20, onShip: false, fixed: 0, flatUnder: 15, flat: 2.95, note: "$2.95 flat under $15; 20% at $15 and up. Buyer pays shipping to Poshmark", noShip: true },
     { id: "mercari", name: "Mercari", pct: 0.10, onShip: true, fixed: 0, note: "10% of item price and buyer-paid shipping" },
     { id: "depop", name: "Depop", pct: 0.033, onShip: true, fixed: 0.45, note: "US: no selling fee; payment processing 3.3% + $0.45" },
+    { id: "whatnot", name: "Whatnot", pct: 0.08, onShip: false, procPct: 0.029, fixed: 0.30, note: "8% commission on item price + 2.9% + $0.30 processing on the order total" },
     { id: "fbship", name: "Facebook (shipped)", pct: 0.10, onShip: true, fixed: 0, minFee: 0.80, note: "10% of order total, $0.80 minimum" },
     { id: "fblocal", name: "Facebook (local)", pct: 0, onShip: false, fixed: 0, note: "No fee for local pickup", local: true },
     { id: "etsy", name: "Etsy", pct: 0.095, onShip: true, fixed: 0.45, note: "6.5% transaction + 3% processing + $0.25, plus $0.20 listing. Vintage, handmade, or craft supplies only" }
   ];
 
+  // Fee split into its parts, for the per-platform pages.
+  function feeParts(p, price, shipIn) {
+    if (!(price > 0)) return [];
+    var ship = p.local || p.noShip ? 0 : shipIn;
+    if (p.flatUnder && price < p.flatUnder) return [["Flat fee (sale under $" + p.flatUnder + ")", p.flat]];
+    var parts = [];
+    if (p.pct) parts.push([p.partLabel || (Math.round(p.pct * 1000) / 10 + "% of " + (p.onShip && ship ? "price + shipping" : "price")), p.pct * (price + (p.onShip ? ship : 0))]);
+    if (p.procPct) parts.push([Math.round(p.procPct * 1000) / 10 + "% processing on price + shipping", p.procPct * (price + ship)]);
+    var fx = p.smallUnder && price + ship <= p.smallUnder ? p.smallFixed : p.fixed;
+    if (fx) parts.push([p.id === "ebay" ? "Per-order fee" : "Fixed fee per sale", fx]);
+    if (p.minFee) {
+      var sum = parts.reduce(function (a, b) { return a + b[1]; }, 0);
+      if (sum < p.minFee) parts = [["Minimum fee", p.minFee]];
+    }
+    return parts;
+  }
+
   function feeFor(p, price, shipIn) {
     if (!(price > 0)) return 0;
     var ship = p.local || p.noShip ? 0 : shipIn;
     if (p.flatUnder && price < p.flatUnder) return p.flat;
-    var fee = p.pct * (price + (p.onShip ? ship : 0));
+    var fee = p.pct * (price + (p.onShip ? ship : 0)) + (p.procPct || 0) * (price + ship);
     fee += p.smallUnder && price + ship <= p.smallUnder ? p.smallFixed : p.fixed;
     if (p.minFee) fee = Math.max(fee, p.minFee);
     return fee;
@@ -42,12 +61,13 @@
   function priceForTarget(p, target, cost, shipIn, shipOut, other) {
     var sIn = p.local || p.noShip ? 0 : shipIn;
     var sOut = p.local || p.noShip ? 0 : shipOut;
-    var feeShip = p.onShip ? sIn : 0;
+    var rate = p.pct + (p.procPct || 0);
+    var shipFee = (p.onShip ? p.pct : 0) * sIn + (p.procPct || 0) * sIn;
     var k = cost + sOut + other - sIn;
     var c = [0.01];
     var fixes = [p.fixed || 0];
     if (p.smallUnder) fixes.push(p.smallFixed);
-    if (p.pct < 1) fixes.forEach(function (fx) { c.push((target + k + p.pct * feeShip + fx) / (1 - p.pct)); });
+    if (rate < 1) fixes.forEach(function (fx) { c.push((target + k + shipFee + fx) / (1 - rate)); });
     if (p.flatUnder) { c.push(target + k + p.flat); c.push(p.flatUnder); }
     if (p.minFee) c.push(target + k + p.minFee);
     if (p.smallUnder) { c.push(p.smallUnder - sIn); c.push(p.smallUnder - sIn + 0.01); }
@@ -253,6 +273,46 @@
     draw();
   }
 
+  // ---------- single-platform fee calculator
+  function initPlatform(id) {
+    var p = PLATFORMS.filter(function (x) { return x.id === id; })[0];
+    if (!p) return;
+    var ids = ["pf-price", "pf-shipIn", "pf-shipOut", "pf-cost", "pf-other", "pf-target"];
+    remember(ids, "platform." + id);
+    function render() {
+      var price = num($("pf-price")), shipIn = num($("pf-shipIn")), shipOut = num($("pf-shipOut")),
+        cost = num($("pf-cost")), other = num($("pf-other")), target = num($("pf-target"));
+      var fee = feeFor(p, price, shipIn);
+      var sIn = p.local || p.noShip ? 0 : shipIn;
+      var payout = price + sIn - fee;
+      var prof = profitFor(p, price, cost, shipIn, shipOut, other);
+      var body = $("pf-body");
+      body.textContent = "";
+      function row(label, val, cls) {
+        var tr = el("tr");
+        tr.appendChild(el("th", { scope: "row" }, label));
+        tr.appendChild(el("td", { class: "num" + (cls ? " " + cls : "") }, money(val)));
+        body.appendChild(tr);
+      }
+      feeParts(p, price, shipIn).forEach(function (pt) { row(pt[0], pt[1]); });
+      row(p.name + " fee", fee, "strong");
+      row("You receive", payout);
+      row("Profit after your costs", prof, "strong" + (prof < 0 ? " loss" : ""));
+      var base = price + sIn;
+      $("pf-fee").textContent = price > 0 ? money(fee) : "–";
+      $("pf-rate").textContent = price > 0 && base > 0 ? (Math.round(fee / base * 1000) / 10) + "% of what the buyer paid" : "";
+      $("pf-summary").textContent = price > 0
+        ? "On a " + money(price) + " sale, " + p.name + " takes " + money(fee) + " and you keep " + money(prof) + " profit."
+        : "Type a sale price to see the fee.";
+      var need = target > 0 ? priceForTarget(p, target, cost, shipIn, shipOut, other) : null;
+      $("pf-need").textContent = target > 0 && need !== null
+        ? "To make " + money(target) + " profit, sell for at least " + money(need) + "."
+        : "";
+    }
+    ids.forEach(function (i) { $(i).addEventListener("input", render); });
+    render();
+  }
+
   // ---------- shared page bits
   function initShared() {
     document.querySelectorAll("[data-fees-checked]").forEach(function (n) { n.textContent = FEES_CHECKED; });
@@ -265,7 +325,7 @@
   }
 
   // Exposed for testing only.
-  window.LotAndList = { PLATFORMS: PLATFORMS, feeFor: feeFor, profitFor: profitFor, priceForTarget: priceForTarget };
+  window.LotAndList = { PLATFORMS: PLATFORMS, feeFor: feeFor, feeParts: feeParts, profitFor: profitFor, priceForTarget: priceForTarget };
 
   document.addEventListener("DOMContentLoaded", function () {
     initShared();
@@ -274,5 +334,6 @@
     if (page === "compare") initCompare();
     if (page === "listprice") initListPrice();
     if (page === "lot") initLot();
+    if (page === "platform") initPlatform(host.getAttribute("data-platform"));
   });
 })();
