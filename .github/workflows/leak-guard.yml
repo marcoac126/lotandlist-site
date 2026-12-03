@@ -1,0 +1,23 @@
+# Leak guard: this repo is public and served on the live site.
+# Fails if internal docs, personal email addresses, keys or tokens appear.
+# Internal docs belong in the owner's private HQ repo instead.
+name: Leak guard
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for private files and secrets
+        run: |
+          fail=0
+          paths=$(git ls-files | grep -iE '^(\.claude/|docs/(decisions\.md|finance/|security/|ux/|marketing/data/)|docs/marketing/[^/]+\.md$)|(^|/)(\.env[^/]*|[^/]*\.(pem|key|p12|pfx)|id_(rsa|ed25519)[^/]*|[^/]*(backup|recovery)[ _-]?codes?[^/]*|[^/]*(secret|credential)[^/]*)$' || true)
+          if [ -n "$paths" ]; then echo "::error::Private or secret-looking files in a public repo:"; echo "$paths"; fail=1; fi
+          hits=$(git grep -nIiE '[a-z0-9._%+-]+@(gmail|yahoo|outlook|hotmail|icloud|proton(mail)?)\.(com|me)|BEGIN [A-Z ]*PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|(sk|rk)_live_[A-Za-z0-9]{10,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}|backup codes' -- . ':!.github/workflows/leak-guard.yml' || true)
+          if [ -n "$hits" ]; then echo "::error::Personal email or secret-looking text found:"; echo "$hits" | cut -c1-200; fail=1; fi
+          [ $fail -eq 0 ] && echo "Clean: nothing private found."
+          exit $fail
